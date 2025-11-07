@@ -1,55 +1,120 @@
-import {
-  Blockhash,
-  createSolanaClient,
-  createTransaction,
-  Instruction,
-  KeyPairSigner,
-  signTransactionMessageWithSigners,
-} from 'gill'
-import { getGreetInstruction } from '../src'
-// @ts-ignore error TS2307 suggest setting `moduleResolution` but this is already configured
-import { loadKeypairSignerFromFile } from 'gill/node'
+import * as anchor from "@coral-xyz/anchor";
+import { describe, it, expect } from "vitest";
 
-const { rpc, sendAndConfirmTransaction } = createSolanaClient({ urlOrMoniker: process.env.ANCHOR_PROVIDER_URL! })
-describe('votingdapp', () => {
-  let payer: KeyPairSigner
+import { BN, Program } from "@coral-xyz/anchor";
+import { BankrunProvider, startAnchor } from "anchor-bankrun";
+import {PublicKey, Keypair} from "@solana/web3.js"
+
+import {Votingdapp} from "../target/types/votingdapp"
+const IDL = require("../target/idl/votingdapp.json")
+const votingAddress = new PublicKey("JAVuBXeBZqXNtS73azhBDAoYaaAFfo4gWXoZe2e7Jf8H");
+
+describe('voting', () => {
+  let context;
+  let provider;
+  let votingProgram: any;
 
   beforeAll(async () => {
-    payer = await loadKeypairSignerFromFile(process.env.ANCHOR_WALLET!)
+    context = await startAnchor("", [{name: "votingdapp", programId: votingAddress}], []);
+    provider = new BankrunProvider(context);
+
+    votingProgram = new Program<Votingdapp>(
+		    IDL,
+		    provider
+  );
+
   })
 
-  it('should run the program and print "GM!" to the transaction log', async () => {
-    // ARRANGE
-    expect.assertions(1)
-    const ix = getGreetInstruction()
+  it('initialize Poll', async () => {
+    
+    
 
-    // ACT
-    const sx = await sendAndConfirm({ ix, payer })
+  await votingProgram.methods.initializePoll(
+    new anchor.BN(1),
+    "What is your favorite programming language?",
+    new anchor.BN(0),
+    new anchor.BN(1862520382),
+  ).rpc();
 
-    // ASSERT
-    expect(sx).toBeDefined()
-    console.log('Transaction signature:', sx)
-  })
+  const [pollAddress] = PublicKey.findProgramAddressSync(
+    [new anchor.BN(1).toArrayLike(Buffer,"le", 8)],
+    votingAddress,
+  );
+
+  const poll = await votingProgram.account.poll.fetch(pollAddress);
+  console.log(poll);
+
+  expect(poll.pollId.toNumber()).toEqual(1);
+  expect(poll.description).toEqual("What is your favorite programming language?");
+  expect(poll.pollStart.toNumber()).toBeLessThan(poll.pollEnd.toNumber());
+
+  });
+
+  it("initialize candidate", async () => {
+    await votingProgram.methods.initializeCandidate(
+      "Rust",
+      new anchor.BN(1),
+    ).rpc();
+    await votingProgram.methods.initializeCandidate(
+      "Java",
+      new anchor.BN(1),
+    ).rpc();
+
+    const [rustAddress] = PublicKey.findProgramAddressSync(
+      [new anchor.BN(1).toArrayLike(Buffer,"le", 8), Buffer.from("Rust")],
+      votingAddress,
+    );
+    const [javaAddress] = PublicKey.findProgramAddressSync(
+      [new anchor.BN(1).toArrayLike(Buffer,"le", 8), Buffer.from("Java")],
+      votingAddress,
+    );
+
+    const rustCandidate = await votingProgram.account.candidate.fetch(rustAddress);
+    const javaCandidate = await votingProgram.account.candidate.fetch(javaAddress);
+    console.log(rustCandidate);
+    console.log(javaCandidate);
+
+    expect(javaCandidate.candidateVotes.toNumber()).toEqual(0);
+    expect(rustCandidate.candidateVotes.toNumber()).toEqual(0);
+    
+  } );
+
+  it("vote test", async () => {
+    await votingProgram.methods.vote(
+      "Rust",
+      new anchor.BN(1)
+    ).rpc();
+    await votingProgram.methods.vote(
+      "Rust",
+      new anchor.BN(1)
+    ).rpc();
+    await votingProgram.methods.vote(
+      "Rust",
+      new anchor.BN(1)
+    ).rpc();
+    await votingProgram.methods.vote(
+      "Rust",
+      new anchor.BN(1)
+    ).rpc();
+    await votingProgram.methods.vote(
+      "Java",
+      new anchor.BN(1)
+    ).rpc();
+
+    const [rustAddress] = PublicKey.findProgramAddressSync(
+      [new anchor.BN(1).toArrayLike(Buffer,"le", 8), Buffer.from("Rust")],
+      votingAddress,
+    );
+    const rustCandidate = await votingProgram.account.candidate.fetch(rustAddress);
+    expect(rustCandidate.candidateVotes.toNumber()).toEqual(4);
+
+    const [javaAddress] = PublicKey.findProgramAddressSync(
+      [new anchor.BN(1).toArrayLike(Buffer,"le", 8), Buffer.from("Java")],
+      votingAddress,
+    );
+    const javaCandidate = await votingProgram.account.candidate.fetch(javaAddress);
+    expect(javaCandidate.candidateVotes.toNumber()).toEqual(1);
+
+
+  } );
 })
-
-// Helper function to keep the tests DRY
-let latestBlockhash: Awaited<ReturnType<typeof getLatestBlockhash>> | undefined
-async function getLatestBlockhash(): Promise<Readonly<{ blockhash: Blockhash; lastValidBlockHeight: bigint }>> {
-  if (latestBlockhash) {
-    return latestBlockhash
-  }
-  return await rpc
-    .getLatestBlockhash()
-    .send()
-    .then(({ value }) => value)
-}
-async function sendAndConfirm({ ix, payer }: { ix: Instruction; payer: KeyPairSigner }) {
-  const tx = createTransaction({
-    feePayer: payer,
-    instructions: [ix],
-    version: 'legacy',
-    latestBlockhash: await getLatestBlockhash(),
-  })
-  const signedTransaction = await signTransactionMessageWithSigners(tx)
-  return await sendAndConfirmTransaction(signedTransaction)
-}
